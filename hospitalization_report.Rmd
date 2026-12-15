@@ -1,0 +1,210 @@
+---
+title: "Georgian hospitalizations: length of stay and in-hospital mortality"
+author: "Saba Bagdavadze, MD"
+date: "2023"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+    theme: flatly
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(gtsummary)
+library(broom)
+```
+
+## About this analysis
+
+This analysis started as my project for the Biostatistics & Scientific
+Reporting course at Tbilisi Medical Academy (2023, lecturer Ana
+Aslanikashvili). It uses 1,000 de-identified hospital admissions from
+Georgia.
+
+**Questions**
+
+1. How long do patients stay, and how does it differ by case type and diagnosis?
+2. Among emergency admissions, which factors are linked to in-hospital death?
+
+## Data
+
+One row per admission: age, sex, region, length of stay, admission type,
+case type, outcome and main ICD-10 diagnosis. The data is de-identified
+(no names, ID numbers, dates or addresses). It was translated from Georgian
+into English before the analysis.
+
+```{r load}
+hosp <- read_csv("data/raw/Hospitalization_en.csv")
+glimpse(hosp)
+```
+
+## Cleaning
+
+```{r clean}
+hosp <- hosp |>
+  rename(age = age_years,
+         los_days = bed_days_total,
+         icd10 = main_diagnosis_icd10) |>
+  mutate(
+    sex = factor(sex, levels = c(1, 2), labels = c("Male", "Female")),
+    case_type = factor(case_type, levels = c("Planned", "Emergency")),
+    died = ifelse(outcome == "Died", 1, 0),
+    ambulance = ifelse(admission_type == "Ambulance", "Yes", "No"),
+    age_group = cut(age, breaks = c(-Inf, 17, 44, 64, Inf),
+                    labels = c("0-17", "18-44", "45-64", "65+")),
+    icd_letter = substr(icd10, 1, 1),
+    icd_chapter = case_when(
+      icd_letter == "I" ~ "Circulatory",
+      icd_letter == "J" ~ "Respiratory",
+      icd_letter == "U" ~ "COVID-19",
+      icd_letter == "O" ~ "Pregnancy",
+      icd_letter == "K" ~ "Digestive",
+      icd_letter == "F" ~ "Mental",
+      icd_letter %in% c("S", "T") ~ "Injury",
+      TRUE ~ "Other"
+    )
+  )
+```
+
+## Data-quality checks
+
+```{r checks}
+colSums(is.na(hosp))
+sum(duplicated(hosp$id))
+range(hosp$age)
+range(hosp$los_days)
+```
+
+**Sex coding.** The raw file codes sex as 1 or 2 with no label. Every
+pregnancy diagnosis (ICD-10 chapter O) should be female:
+
+```{r sex-check}
+table(hosp$sex[hosp$icd_letter == "O"])
+```
+
+All pregnancy codes are 2, which confirms 1 = Male and 2 = Female.
+
+**Very long stays.**
+
+```{r long-stays}
+hosp |>
+  filter(los_days > 60) |>
+  arrange(desc(los_days)) |>
+  select(id, age, los_days, icd10, outcome)
+```
+
+Several of these are psychiatric admissions (F20 schizophrenia, F06), where
+long stays are plausible. Rule: flag stays over 365 days, and stays over 60
+days outside psychiatry. Flagged rows are kept, and the length-of-stay test is
+repeated without them.
+
+```{r flag}
+hosp <- hosp |>
+  mutate(los_flag = los_days > 365 | (los_days > 60 & icd_letter != "F"))
+sum(hosp$los_flag)
+```
+
+## Table 1. Patient characteristics by sex
+
+```{r table1}
+hosp |>
+  select(sex, age, age_group, region, admission_type, case_type,
+         los_days, icd_chapter, outcome) |>
+  tbl_summary(by = sex) |>
+  add_overall() |>
+  add_p(test = list(region ~ "chisq.test"))
+```
+
+## Length of stay
+
+Length of stay is right-skewed, so I report medians and use a
+non-parametric test.
+
+```{r los-case}
+los_summary <- hosp |>
+  group_by(case_type) |>
+  summarise(n = n(),
+            median = median(los_days),
+            q1 = quantile(los_days, 0.25),
+            q3 = quantile(los_days, 0.75))
+los_summary
+
+wilcox.test(los_days ~ case_type, data = hosp)
+
+wilcox.test(los_days ~ case_type, data = filter(hosp, !los_flag))
+```
+
+```{r los-icd, fig.width = 7, fig.height = 5}
+ggplot(filter(hosp, !los_flag), aes(x = reorder(icd_chapter, los_days, median), y = los_days)) +
+  geom_boxplot() +
+  scale_y_log10() +
+  coord_flip() +
+  labs(title = "Length of stay by ICD-10 chapter",
+       x = NULL, y = "Length of stay (days, log scale)",
+       caption = "Excludes the 3 flagged long stays.") +
+  theme_minimal()
+```
+
+## In-hospital mortality
+
+```{r deaths}
+table(hosp$case_type, hosp$died)
+```
+
+No planned admission died, so case type cannot go into a logistic model
+(complete separation). I fitted the model in emergency admissions only, with
+three predictors, which also suits the small number of deaths.
+
+```{r model}
+emerg <- hosp |>
+  filter(case_type == "Emergency") |>
+  mutate(age10 = age / 10)
+
+model <- glm(died ~ age10 + sex + ambulance, family = binomial, data = emerg)
+summary(model)
+
+or_table <- tidy(model, exponentiate = TRUE, conf.int = TRUE) |>
+  filter(term != "(Intercept)") |>
+  mutate(term = recode(term,
+                       age10 = "Age (per 10 years)",
+                       sexFemale = "Female (vs Male)",
+                       ambulanceYes = "Arrived by ambulance (vs other)"),
+         term = fct_rev(fct_inorder(term)))
+or_table
+```
+
+```{r forest, fig.width = 7, fig.height = 3}
+ggplot(or_table, aes(x = estimate, y = term)) +
+  geom_point() +
+  geom_errorbar(aes(xmin = conf.low, xmax = conf.high),
+                width = 0.2, orientation = "y") +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_x_log10(breaks = c(0.5, 1, 2, 4, 8)) +
+  labs(title = "Odds of death, emergency admissions",
+       x = "Odds ratio (log scale)", y = NULL) +
+  theme_minimal()
+```
+
+## Results
+
+- Emergency patients stayed longer than planned patients (median
+  `r los_summary$median[los_summary$case_type == "Emergency"]` vs
+  `r los_summary$median[los_summary$case_type == "Planned"]` days,
+  Wilcoxon p < 0.001). Removing the flagged long stays did not change this.
+- All `r sum(hosp$died)` deaths were emergency admissions.
+- Among emergency admissions, the odds of death rose with age
+  (OR `r round(or_table$estimate[1], 2)` per 10 years, 95% CI
+  `r round(or_table$conf.low[1], 2)` to `r round(or_table$conf.high[1], 2)`)
+  and were higher after ambulance arrival
+  (OR `r round(or_table$estimate[3], 2)`, 95% CI
+  `r round(or_table$conf.low[3], 2)` to `r round(or_table$conf.high[3], 2)`).
+  Sex showed no clear association.
+
+## Limitations
+
+- Only `r sum(hosp$died)` deaths, so the model has few predictors and wide intervals.
+- No information on severity, comorbidities or dates, so ambulance arrival
+  likely stands in for how sick the patient was.

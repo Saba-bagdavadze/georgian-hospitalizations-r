@@ -1,0 +1,10 @@
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+rsconnect/
+output/*.rds
+output/Rplots.pdf
+*.html
+!output/table1.html
+data/raw/*.csv
