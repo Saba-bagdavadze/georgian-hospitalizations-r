@@ -2,7 +2,7 @@
 
 Analysis in R of 1,000 de-identified hospital admissions from Georgia.
 
-**Course project, 2023 (Biostatistics, TMA). Published December 2026.**
+**Course project, 2023 (Biostatistics, TMA). Code rebuilt and published December 2026.**
 Originally done for the Biostatistics & Scientific Reporting course at Tbilisi Medical Academy.
 
 **Full report on RPubs:** https://rpubs.com/SabaBagdavadze/georgian-hospitalizations-los-mortality
